@@ -6,7 +6,7 @@ A supply chain analytics project combining demand forecasting, inventory plannin
 
 This repository contains a **cloud-portable Streamlit demonstration** of the completed local project. It queries a fixed, sanitized snapshot of approved aggregate results and supports interactive tables, charts, scoped comparisons, conversational follow-ups, and confirmed read-only review workflows.
 
-**Hosted demo mode is deterministic.** It does not run an LLM, perform live cloud queries, approve decisions, dispatch shipments, or change operational policies. The full local application uses Ollama and the original approved analytical runtime; selected accepted Python components are included under `local_reference/` for technical review, not as a standalone executable distribution.
+**Hosted demo mode supports optional live Gemini 3.5 Flash-Lite inference via Google AI Studio.** The model interprets eligible questions and generates general explanations; verified deterministic analytics supply all business figures. It never executes model-generated SQL, live company queries, approvals, dispatches, or policy changes. If the live model is disabled or unavailable, snapshot analytics remain available. The full local application uses Ollama and the original approved analytical runtime; selected accepted Python components are included under `local_reference/` for technical review, not as a standalone executable distribution.
 
 ### Run locally
 
@@ -21,8 +21,23 @@ Open the URL printed by Streamlit. To validate the included portable application
 python test_portfolio.py --ui
 ```
 
+### Enable live AI (optional)
+
+Use a Gemini API key from an eligible free-plan account, without upgrading to paid billing if zero cost is required. Confirm your current limits in the Google AI Studio rate limits dashboard. For the already-deployed Streamlit app, open its app settings and add these entries in **Secrets**:
+
+```toml
+PORTFOLIO_LLM_ENABLED = true
+GEMINI_API_KEY = "REPLACE_WITH_YOUR_PRIVATE_KEY"
+```
+
+Never commit the real key or paste it into chat, logs, or notebooks. Local testing may use equivalent environment variables. The public UI discloses that the current visitor question may be sent to Google Gemini and lets visitors turn live AI off. Free-tier prompts may be used to improve Google's products. Do not enter personal or confidential information. Snapshot rows, prior turns, databases, and executable tools are not sent to the provider.
+
+Request caps: twelve attempted calls per browser session, three per minute and thirty per rolling day per app process. Restarting the app resets process caps; the provider's project quota is authoritative. No automatic retries or paid-provider failover. Free access is not guaranteed. The app labels each successful live response and fallback separately; all automated transport tests use a mock, not actual API calls.
+
 ### Try these questions
 
+- Explain EOQ in simple terms (live general explanation).
+- Where are the choke points in the network? (live intent interpretation).
 - Which resources have the highest capacity utilization?
 - What about the second resource?
 - What actions would you recommend?
@@ -54,10 +69,13 @@ flowchart TD
     D --> F[Local unified Streamlit app]
     E --> G[Sanitized fixed portfolio snapshot]
     G --> H[Portable Streamlit app]
-    H --> I[Deterministic conversational analytics]
+    H --> I[Verified read-only conversational analytics]
+    H --> J[Optional hosted LLM intent and education]
+    J --> K[Validated route selection]
+    K --> I
 ```
 
-The local project brings together Python, SQL, DuckDB, PyArrow, AWS analytics infrastructure, Streamlit, Tableau, LangGraph and Ollama. The hosted demonstration deliberately removes the machine-specific runtime and cloud credentials, using only the exported snapshot.
+The local project brings together Python, SQL, DuckDB, PyArrow, AWS analytics infrastructure, Streamlit, Tableau, LangGraph and Ollama. The hosted demonstration deliberately removes the machine-specific runtime and cloud credentials, using the exported snapshot for all analytical facts.
 
 ## Evidence and governance
 

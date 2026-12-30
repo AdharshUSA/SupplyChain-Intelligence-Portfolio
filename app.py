@@ -5,6 +5,7 @@ import pandas as pd
 import altair as alt
 from itertools import count
 import portfolio_engine as engine
+import os
 
 BASE=Path(__file__).resolve().parent
 st.set_page_config(page_title="Supply Chain Intelligence",page_icon="📊",layout="wide")
@@ -26,7 +27,7 @@ allviews=engine.views(s)
 _element_ids=count()
 st.sidebar.title("Supply Chain Intelligence")
 st.sidebar.caption("Read-only analytics portfolio")
-page=st.sidebar.radio("Navigate",engine.PAGES,key="portfolio_nav")
+page=st.sidebar.radio("Navigate",engine.PAGES,format_func=lambda p:"Supply Chain AI Assistant" if p=="AI assistant" else p,key="portfolio_nav")
 st.sidebar.divider()
 st.sidebar.caption("Fixed aggregate snapshot • No operational execution")
 
@@ -52,8 +53,12 @@ def plot(rows, axis, kind="bar", cat="Label", label="Value"):
         height=max(160,min(500,31*len(f)+35))
     st.altair_chart(chart.properties(height=height),use_container_width=True,key=f"portfolio_chart_{next(_element_ids)}")
 
-def show_planning(v,mode="both"):
-    rows=[{"Label":r["label"],"Value":r["value"]} for r in v["records"]]
+def show_planning(v,mode="both",selected=None):
+    records=[r for r in v["records"] if selected is None or r["label"]==selected]
+    if selected is not None and len(records)!=1:
+        st.info("Selected record is not uniquely available in this scope.")
+        return
+    rows=[{"Label":r["label"],"Value":r["value"]} for r in records]
     if mode in {"both","chart"}:
         if v["chart_eligible"]:
             if v["kind"]=="line":
@@ -63,13 +68,13 @@ def show_planning(v,mode="both"):
         else:st.caption("Chart not available for this evidence; table remains accessible.")
     if mode in {"both","table"}:
         t=[]
-        for r in v["records"]:
+        for r in records:
             row={v["label"]:r["label"],v["axis"]:engine.fmt(r["value"])}
             if "overloaded_weeks" in r:row["Overloaded weeks"]=engine.fmt(r["overloaded_weeks"])
             if "network_stage" in r:row["Network stage"]=r["network_stage"]
             t.append(row)
         st.dataframe(pd.DataFrame(t),hide_index=True,use_container_width=True,key=f"portfolio_table_{next(_element_ids)}")
-    st.caption(f"Planning snapshot • {v['returned_rows']} returned aggregate records • {', '.join(v['source_datasets'])}")
+    st.caption(f"Planning snapshot • {len(records)} of {v['returned_rows']} aggregate records shown • {', '.join(v['source_datasets'])}")
 
 def show_logistics(v,mode="both",metrics=()):
     rr=[r for r in v["records"] if not metrics or r["metric"] in metrics]
@@ -92,10 +97,10 @@ def show_feedback(v,mode="both",metric=None):
         st.dataframe(pd.DataFrame([{"Store":r["store"],**{k.replace("_"," ").title():engine.fmt(x) for k,x in r["values"].items()}} for r in v["records"]]),hide_index=True,use_container_width=True,key=f"portfolio_table_{next(_element_ids)}")
     st.caption(f"{engine.scope_text(v)} • {len(v['records'])} / {v['total_records']} returned store aggregates • Modeled exposure, not actual stockouts.")
 
-def show_ref(k,mode,metrics):
+def show_ref(k,mode,metrics,selected=None):
     v=allviews[k]
     st.markdown("**"+v.get("title",v["page"])+"**")
-    if k.startswith("p:"):show_planning(v,mode)
+    if k.startswith("p:"):show_planning(v,mode,selected)
     elif k.startswith("l:"):show_logistics(v,mode,metrics)
     else:show_feedback(v,mode)
 
@@ -118,7 +123,7 @@ if page=="Executive overview":
         opts={v["scope"]:v for v in s["logistics"] if v["group"]==group}
         label=st.selectbox("Scope",list(opts),key="overview_scope_"+group)
         v=opts[label];st.write(engine.summary(v));show_logistics(v,"chart")
-    st.caption("The original local AI application supports broader approved analytical tools and Ollama inference. This hosted edition is a portable, bounded demonstration.")
+    st.caption("The original local AI application supports broader approved tools and Ollama inference. This hosted edition has read-only snapshot analytics and optional live Gemini inference.")
 elif page in engine.PLANNING:
     st.title(page)
     st.caption("Fixed planning snapshot · Values represent returned aggregate planning records.")
@@ -140,36 +145,80 @@ elif page=="Inventory & transport feedback":
     metric=st.selectbox("Metric",v["metrics"],format_func=lambda k:k.replace("_"," ").title(),key="feedback_metric")
     show_feedback(v,metric=metric)
 else:
-    st.title("AI assistant")
-    st.info("Portfolio mode — interactive, deterministic analytics over the verified snapshot. The full conversational agent uses Ollama locally; no LLM is running on this hosted demo.")
-    st.caption("Try a question, then ask for a chart, recap, or review suggestions. Read-only; results are limited to exported aggregates.")
-    if "portfolio_state" not in st.session_state:
+    st.title("Supply Chain AI Assistant")
+    # No key is stored in the repository or session messages. Cloud app owners
+    # set it in Streamlit Secrets; local environment variables are optional.
+    try:
+        flag=os.environ.get("PORTFOLIO_LLM_ENABLED")
+        if flag is None:flag=st.secrets.get("PORTFOLIO_LLM_ENABLED",False)
+        key=os.environ.get("GEMINI_API_KEY") or (st.secrets.get("GEMINI_API_KEY","") if str(flag).lower()=="true" else "")
+    except Exception:
+        flag=False;key=""
+    configured=str(flag).lower()=="true" and isinstance(key,str) and bool(key.strip())
+    if configured:
+        st.caption("Live language model enabled · Gemini 3.5 Flash-Lite via Google AI Studio · Verified snapshot analytics")
+        live_opt=st.checkbox("Use live AI for question interpretation",value=True,key="portfolio_live_opt")
+        if live_opt:
+            st.caption("Your current question may be sent to Google Gemini; free-tier prompts may be used to improve Google's products. Do not enter confidential or personal information. Business figures remain from the published snapshot.")
+    else:
+        live_opt=False
+        st.info("Snapshot mode · No live model configured. Read-only analytics, charts, comparisons and confirmed review workflows remain available.")
+    if "portfolio_llm_attempts" not in st.session_state:
+        st.session_state.portfolio_llm_attempts=0
+    def reserve_live():
+        # New conversation intentionally does not reset the per-session budget.
+        if st.session_state.portfolio_llm_attempts>=engine.LIVE_SESSION_MAX:return False
+        if not engine.LIVE_BUDGET.take():return False
+        st.session_state.portfolio_llm_attempts+=1
+        return True
+    client=(lambda q,kind:engine.gemini_chat(key,q,kind)) if configured and live_opt else None
+    st.caption("Ask a business question, request a chart, or compare findings. Results cover the published planning and logistics snapshots.")
+    if ("portfolio_state" not in st.session_state or
+            st.session_state.portfolio_state.get("version")!=engine.STATE_VERSION):
         st.session_state.portfolio_state=engine.state()
+        st.session_state.portfolio_messages=[]
     if "portfolio_messages" not in st.session_state:
         st.session_state.portfolio_messages=[]
-    if st.button("Clear conversation",key="portfolio_clear"):
+    if st.button("New conversation",key="portfolio_clear"):
         st.session_state.portfolio_state=engine.state()
         st.session_state.portfolio_messages=[]
+        st.session_state["portfolio_example"]="Select a business question"
         st.rerun()
-    examples=["Which resources have the highest capacity utilization?",
+    examples=["What is our projected weekly demand?",
+              "Which stores have the highest stockout risk?",
+              "Which resources have the highest capacity utilization?",
+              "Which suppliers have the highest risk?",
               "Compare pickup and delivery elapsed times.",
               "Compare baseline and severe stress transportation scenarios.",
               "Plan a review of demand, inventory and capacity"]
-    choice=st.selectbox("Example questions",["Choose an example",*examples],key="portfolio_example")
-    use=st.button("Ask example",disabled=choice=="Choose an example",key="portfolio_ask_example")
-    question=st.chat_input("Ask about the supply-chain snapshot…",key="portfolio_question")
+    placeholder="Select a business question"
+    if st.session_state.get("portfolio_example") not in [None,placeholder,*examples]:
+        st.session_state["portfolio_example"]=placeholder
+    choice=st.selectbox("Suggested business questions",[placeholder,*examples],key="portfolio_example")
+    use=st.button("Ask question",disabled=choice==placeholder,key="portfolio_ask_example")
+    question=st.chat_input("Ask a supply chain question…",key="portfolio_question")
     if use:question=choice
     if question:
         if len(question)>1000:
             response=engine.result("Please ask a shorter question.")
             question=question[:1000]+"…"
         else:
-            response=engine.answer(question,s,st.session_state.portfolio_state)
+            with st.spinner("Analyzing your question…"):
+                response=engine.live_answer(question,s,st.session_state.portfolio_state,client,reserve_live)
         st.session_state.portfolio_messages.append({"question":question,"answer":response})
         st.session_state.portfolio_messages=st.session_state.portfolio_messages[-30:]
     for item in st.session_state.portfolio_messages:
         with st.chat_message("user"):st.text(item["question"])
         with st.chat_message("assistant"):
             response=item["answer"];st.write(response["text"])
+            model_note={
+                "interpreted":"Live AI interpreted the question · Verified snapshot result",
+                "generated":"Live AI response · General knowledge",
+                "verified_fallback":"Verified snapshot · Model interpretation not used",
+                "unavailable":"Live model unavailable · Snapshot fallback",
+                "budget":"Live AI limit reached · Snapshot fallback",
+            }.get(response.get("llm_status"))
+            if model_note:st.caption(model_note)
             if response["display"]!="none":
-                for k in response["refs"]:show_ref(k,response["display"],response["metrics"])
+                for k in response["refs"]:
+                    show_ref(k,response["display"],response.get("metric_scope",{}).get(k,response["metrics"]),response.get("focus",{}).get(k))
